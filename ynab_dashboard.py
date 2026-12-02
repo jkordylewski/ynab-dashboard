@@ -22,7 +22,7 @@ INTEREST_PAYEES = {"Interest Charge"}
 SUBSCRIPTION_CATEGORIES = {"Subscriptions", "Software Monthly", "Software Yearly"}
 CURRENT_YEAR = 2026
 YEARS = [2024, 2025, 2026]
-EXCLUDED_FROM_COMPARE = {2024}  # still gets its own monthly/annual pages, just not the compare page
+EXCLUDED_FROM_COMPARE = set()  # years to leave out of the compare page (still get their own pages)
 
 
 def _load_year_budget_overrides():
@@ -778,6 +778,9 @@ def render_year_html(budget_name, year, net_worth, account_rows, year_data, nav_
       <h2>Net Worth</h2>
       <div class="big {'good' if net_worth >= 0 else 'bad'}">{c(net_worth)}</div>
     </div>
+  </div>
+
+  <div class="grid">
     <div class="card">
       <h2>Total Income — {year}</h2>
       <div class="big good">{c(total_income)}</div>
