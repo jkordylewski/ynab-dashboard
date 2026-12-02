@@ -22,6 +22,7 @@ INTEREST_PAYEES = {"Interest Charge"}
 SUBSCRIPTION_CATEGORIES = {"Subscriptions", "Software Monthly", "Software Yearly"}
 CURRENT_YEAR = 2026
 YEARS = [2024, 2025, 2026]
+EXCLUDED_FROM_COMPARE = {2024}  # still gets its own monthly/annual pages, just not the compare page
 
 
 def _load_year_budget_overrides():
@@ -88,10 +89,14 @@ BASE_STYLE = """
   .big { font-size: 32px; font-weight: 700; }
   .big.good { color: var(--good); }
   .big.bad { color: var(--bad); }
+  .sub-metric { font-size: 13px; color: var(--muted); margin-top: 4px; }
+  .sub-metric.good { color: var(--good); }
+  .sub-metric.bad { color: var(--bad); }
   table { width: 100%; border-collapse: collapse; font-size: 14px; }
   td { padding: 6px 0; border-bottom: 1px solid var(--border); }
   td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
   .neg { color: var(--bad); }
+  .pos { color: var(--good); }
   .muted { color: var(--muted); }
   .chart-wrap { position: relative; height: 260px; }
   .wide { grid-column: 1 / -1; }
@@ -182,6 +187,13 @@ def fmt_currency(fmt):
 def last_day_of_month(first_day):
     next_month = (first_day.replace(day=28) + timedelta(days=4)).replace(day=1)
     return next_month - timedelta(days=1)
+
+
+def savings_rate_html(rate):
+    if rate is None:
+        return ""
+    cls = "good" if rate >= 0 else "bad"
+    return f'<div class="sub-metric {cls}">{rate:.1f}% of income</div>'
 
 
 def make_session():
@@ -309,6 +321,7 @@ def build_dashboard(session, shared, view_month=None, nav_links=None):
         income_label = target_month.strftime("%B %Y")
         total_expenses = sum(spend_by_category.values())
         net = total_income - total_expenses
+        savings_rate = (net / total_income * 100) if total_income else None
         highlight_rows = None
         highlight_title = None
     else:
@@ -357,6 +370,7 @@ def build_dashboard(session, shared, view_month=None, nav_links=None):
         income_label = "Last 30 Days"
         total_expenses = None
         net = None
+        savings_rate = None
         movers_up, movers_down = None, None
 
     # --- 6-month trend ending at target_month ---
@@ -380,6 +394,7 @@ def build_dashboard(session, shared, view_month=None, nav_links=None):
         "income_label": income_label,
         "total_expenses": total_expenses,
         "net": net,
+        "savings_rate": savings_rate,
         "accounts": account_rows,
         "spending": spending,
         "overspent": overspent,
@@ -567,6 +582,7 @@ def render_html(data, currency):
     <div class="card">
       <h2>Net — {data["view_label"]}</h2>
       <div class="big {"good" if data["net"] >= 0 else "bad"}">{c(data["net"])}</div>
+      {savings_rate_html(data["savings_rate"])}
     </div>''' if data['is_historical'] else f'''<div class="card">
       <h2>Net Worth</h2>
       <div class="big {"good" if data["net_worth"] >= 0 else "bad"}">{c(data["net_worth"])}</div>
@@ -681,6 +697,7 @@ def gather_year_data(session, shared, year):
     total_income = sum(income_series)
     total_expenses = sum(expense_series)
     total_subscriptions = sum(subscription_series)
+    net = total_income - total_expenses
 
     return {
         "year": year,
@@ -693,7 +710,8 @@ def gather_year_data(session, shared, year):
         "total_expenses": total_expenses,
         "total_interest": total_interest,
         "total_subscriptions": total_subscriptions,
-        "net": total_income - total_expenses,
+        "net": net,
+        "savings_rate": (net / total_income * 100) if total_income else None,
     }
 
 
@@ -771,6 +789,7 @@ def render_year_html(budget_name, year, net_worth, account_rows, year_data, nav_
     <div class="card">
       <h2>Net — {year}</h2>
       <div class="big {'good' if net >= 0 else 'bad'}">{c(net)}</div>
+      {savings_rate_html(year_data['savings_rate'])}
     </div>
   </div>
 
@@ -823,18 +842,26 @@ def render_compare_html(budget_name, year_data_by_year, nav_links):
 
     years = sorted(year_data_by_year)
 
-    def metric_card(title, key, cls):
+    def metric_card(title, key, mode, fmt=c):
+        def row_class(value):
+            if mode == "sign":
+                return "" if value is None else ("pos" if value >= 0 else "neg")
+            return "pos" if mode == "good" else "neg"
+
         rows = "".join(
-            f"<div><span class=\"compare-year\">{y}</span>"
-            f"<span class=\"compare-val {cls}\">{c(year_data_by_year[y][key])}</span></div>"
+            f"<tr><td>{y}</td><td class='{row_class(year_data_by_year[y][key])}'>{fmt(year_data_by_year[y][key])}</td></tr>"
             for y in years
         )
-        return f'<div class="card"><h2>{title}</h2><div class="compare-row">{rows}</div></div>'
+        return f'<div class="card"><h2>{title}</h2><table>{rows}</table></div>'
+
+    def pct(v):
+        return "—" if v is None else f"{v:.1f}%"
 
     summary_html = (
         metric_card("Total Income", "total_income", "good")
         + metric_card("Total Expenses", "total_expenses", "bad")
-        + metric_card("Net", "net", "")
+        + metric_card("Net", "net", "sign")
+        + metric_card("Savings Rate", "savings_rate", "sign", fmt=pct)
         + metric_card("Interest Paid", "total_interest", "bad")
         + metric_card("Subscriptions", "total_subscriptions", "bad")
     )
@@ -860,14 +887,7 @@ def render_compare_html(budget_name, year_data_by_year, nav_links):
 <meta charset="utf-8">
 <title>{budget_name} — Year Comparison</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.6.2/chart.umd.min.js"></script>
-<style>{BASE_STYLE}
-  .compare-row {{ display: flex; gap: 28px; }}
-  .compare-row > div {{ display: flex; flex-direction: column; gap: 2px; }}
-  .compare-year {{ font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }}
-  .compare-val {{ font-size: 22px; font-weight: 700; }}
-  .compare-val.good {{ color: var(--good); }}
-  .compare-val.bad {{ color: var(--bad); }}
-</style>
+<style>{BASE_STYLE}</style>
 </head>
 <body>
 <div class="wrap">
@@ -975,7 +995,8 @@ if __name__ == "__main__":
                     paths.append(build_dashboard(session, shared, date(year, m, 1), nav_links))
                 except requests.HTTPError as e:
                     print(f"Skipping {year}-{m:02d}: {e}")
-        paths.append(build_comparison_dashboard(session, shared_for_year(CURRENT_YEAR), year_data_by_year))
+        compare_data = {y: d for y, d in year_data_by_year.items() if y not in EXCLUDED_FROM_COMPARE}
+        paths.append(build_comparison_dashboard(session, shared_for_year(CURRENT_YEAR), compare_data))
         paths.append(build_dashboard(session, shared_for_year(CURRENT_YEAR), None, build_nav_links(CURRENT_YEAR)))
 
     for p in paths:
